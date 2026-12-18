@@ -1,0 +1,56 @@
+flowchart TD
+  C(["Customer<br/>inquiry / quote request / order"])
+
+  O["<b>ORCHESTRATOR AGENT</b><br/>Responsibility: parse request into items, qty, date;<br/>delegate in sequence; merge results; reply to customer<br/>Tools: none"]
+
+  AI["<b>INVENTORY AGENT</b><br/>Responsibility: stock levels, supplier lead times,<br/>decide when to reorder"]
+  AQ["<b>QUOTING AGENT</b><br/>Responsibility: price from quote history,<br/>apply bulk discounts, write quote"]
+  AS["<b>SALES FULFILMENT AGENT</b><br/>Responsibility: finalise accepted orders,<br/>record sale, report finances"]
+
+  subgraph TI["Inventory tools"]
+    T1["check_stock<br/>Purpose: stock of one item<br/>Helper: get_stock_level"]
+    T2["list_inventory<br/>Purpose: all stocked items<br/>Helper: get_all_inventory"]
+    T3["check_delivery<br/>Purpose: supplier arrival date<br/>Helper: get_supplier_delivery_date"]
+    T4["check_cash<br/>Purpose: funds before reorder<br/>Helper: get_cash_balance"]
+    T5["reorder_stock<br/>Purpose: buy stock<br/>Helper: create_transaction<br/>type stock_orders"]
+  end
+
+  subgraph TQ["Quoting tools"]
+    T6["find_past_quotes<br/>Purpose: similar past quotes<br/>Helper: search_quote_history"]
+    T7["build_quote<br/>Purpose: bulk discount tiers, total, explanation<br/>Helper: custom logic, no starter helper"]
+  end
+
+  subgraph TS["Sales tools"]
+    T8["record_sale<br/>Purpose: log sale, reduce stock<br/>Helper: create_transaction<br/>type sales"]
+    T9["financial_report<br/>Purpose: cash and inventory summary<br/>Helper: generate_financial_report"]
+  end
+
+  DB[("SQLite DB<br/>transactions, inventory,<br/>quotes, quote_requests")]
+
+  C -- "1. request" --> O
+  O -- "2. items, qty, date" --> AI
+  AI -- "3. availability, ETA, reorder done" --> O
+  O -- "4. confirmed items, qty" --> AQ
+  AQ -- "5. quote with discount" --> O
+  O -- "6. quote" --> C
+  C -- "7. accepts" --> O
+  O -- "8. accepted quote, ETA" --> AS
+  AS -- "9. confirmation" --> O
+  O -- "10. final reply" --> C
+
+  AI <-- "call / result" --> TI
+  AQ <-- "call / result" --> TQ
+  AS <-- "call / result" --> TS
+
+  T1 -- "read" --> DB
+  T2 -- "read" --> DB
+  T4 -- "read" --> DB
+  T5 -- "write" --> DB
+  T6 -- "read" --> DB
+  T8 -- "write" --> DB
+  T9 -- "read" --> DB
+
+  style O fill:#ede9fe,stroke:#7c3aed
+  style AI fill:#dcfce7,stroke:#16a34a
+  style AQ fill:#dbeafe,stroke:#2563eb
+  style AS fill:#ffedd5,stroke:#ea580c

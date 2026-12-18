@@ -1,0 +1,165 @@
+request_id,request_date,cash_balance,inventory_value,response
+1,2025-04-01,45059.7,4940.299999999999,"Your order for paper supplies has been successfully recorded and will be delivered by April 15, 2025. 
+
+**Order Details:**  
+- 200 sheets of A4 glossy paper: $49.40  
+- 100 sheets of heavy cardstock (white): $18.52  
+- 100 sheets of colored paper (assorted colors): $12.35  
+
+**Total Amount:** $80.27  
+
+Thank you for your order!"
+2,2025-04-03,45059.7,4940.299999999999,"Your order has been successfully placed and will be delivered by April 15, 2025. Here are the details:
+
+1. **Colorful Poster Paper**: 500 sheets at a total cost of **$146.25**. Delivery on April 7, 2025.
+2. **Party Streamers**: 300 rolls at a total cost of **$18.52**. Delivery on April 7, 2025.
+
+**Total Cost**: **$164.77**. 
+
+Unfortunately, balloons are not available in our catalog. Please look for alternative suppliers for balloons. Thank you!"
+3,2025-04-04,45059.7,4940.299999999999,"Unfortunately, we cannot fulfill your order as follows:
+
+1. **A4 Paper:** We have only 272 sheets in stock, which is significantly below your request of 10,000 sheets. An order to replenish this stock would be necessary.
+
+2. **A3 Paper:** This item is currently not available in our inventory, and we could not find any alternatives in stock.
+
+3. **Printer Paper:** This is not a catalogue item, and we cannot fulfil the request for 500 reams of printer paper. The closest available item, 'Poster paper', is out of stock as well. 
+
+As it stands, fulfilling your order requires stock replenishment for A4 paper, and we do not have A3 paper or printer paper available. Please let us know if you would like to adjust your order, or if you have any alternative products in mind."
+4,2025-04-05,45162.89,4852.8,"Your order has been successfully placed and will be delivered on April 5, 2025. Here are the details: 
+
+- 500 sheets of Cardstock - $87.75 
+- 250 sheets of A4 paper - $15.44 
+
+**Total Amount:** $103.19 
+
+Thank you for your order!"
+5,2025-04-05,45162.89,4852.8,"Your order has been partially fulfilled as follows:
+- **Colored Paper**: 288 sheets sold at $66.67. (Shortfall: 212 sheets)
+- **Cardstock**: 95 sheets sold at $71.01. (Shortfall: 120 sheets)
+- **Decorative Washi Tape**: 220 rolls sold at $152.67.
+
+**Total Cost**: $152.67
+
+The items will be delivered by April 9, 2025, which is before your deadline of April 15, 2025. If you need to discuss the shortfall or place another order, feel free to reach out!"
+6,2025-04-06,45162.89,4852.8,"We are unable to fulfill your entire order for the following reasons:
+
+1. **Colorful Construction Paper**: There were 0 units in stock, but we have a supplier delivery scheduled for April 10, 2025. Unfortunately, this is too late to meet your delivery date of April 15, 2025.
+
+2. **White Printer Paper**: We do not have this item available for sale.
+
+3. **Cardstock**: While we have only 95 sheets available immediately, your order was for 200 sheets, which cannot be fulfilled due to insufficient stock.
+
+To proceed, you may consider reducing your order for cardstock to the 95 sheets available or discuss alternatives for colorful construction paper and white printer paper. Please let us know how you would like to proceed!"
+7,2025-04-07,45287.409999999996,4768.55,"Your order has been successfully placed with the following details:
+
+1. **Items Fulfilled:**
+   - **Glossy A4 Paper:** 500 sheets for $117.00 (Delivery on April 7, 2025)
+   - **Heavyweight Cardstock:** 105 sheets for $15.75 (Delivery on April 7, 2025)
+
+2. **Items Not Fulfilled:**
+   - **Matte A3 Paper:** 1000 sheets could not be fulfilled due to unavailable stock.
+   - **Poster Boards (24"" x 36""):** 300 could have been fulfilled but were not included in the quote.
+
+**Total Cost:** $352.95
+**Delivery Deadline:** April 15, 2025.
+
+If you need assistance with the unfulfilled items, please let us know!"
+8,2025-04-07,45287.409999999996,4768.55,"Only the sale of 480 sheets of A4 glossy paper was successfully recorded for a total price of $112.32, with a delivery date set for April 11, 2025. Orders for A4 matte paper (1000 sheets), A5 colored paper (2000 sheets), and A4 recycled paper (2000 sheets) were rejected due to insufficient stock. 
+
+The total cost for the fulfilled order is $713.70."
+9,2025-04-07,45287.409999999996,4768.55,"Unfortunately, your order cannot be fulfilled as follows:
+
+1. **A4 White Printer Paper:** Ordered 200 sheets - Only 22 sheets are available, and thus the order cannot be processed.
+2. **A3 Glossy Paper:** Ordered 100 sheets - Only 87 sheets are available, leading to a partial shortfall.
+3. **100% Recycled Kraft Paper Envelopes:** Ordered 50 packets - Completely out of stock with no available delivery by the required date.
+
+You may need to consider alternative products or adjust your order based on available stock. Please let us know how you would like to proceed."
+13,2025-04-08,45618.869999999995,4737.45,"The order for 200 sheets of cardstock has been fulfilled, and 22 sheets of A4 printing paper have been successfully processed. The totals are as follows:
+
+- **200 sheets of Cardstock**: Fulfilled and successfully sold.
+- **22 sheets of A4 Printing Paper**: Due to stock limitations, this was the only quantity available. 
+
+The total price for the A4 paper is $1.43, while the cardstock's total price is $300.00.
+
+Unfortunately, the delivery of 500 sheets of A4 printing paper cannot be fulfilled as the stock is insufficient.
+
+Delivery for both items will be completed by April 10, 2025."
+12,2025-04-08,45618.869999999995,4737.45,"Your order for party supplies has been partially fulfilled:
+
+1. **Standard Printer Paper:** Successfully sold 550 sheets for a total of $22.00. Delivery is scheduled for April 12, 2025.
+2. **Paper Napkins:** Successfully sold 110 napkins for a total of $2.20. Delivery is also scheduled for April 12, 2025.
+
+Unfortunately, the order for colorful cardstock was not fulfilled due to insufficient stock, as only 125 sheets are available. We suggest checking back later for availability or considering an alternative type of cardstock if you need it urgently.
+
+The total successful sale amount is $24.20."
+10,2025-04-08,45791.439999999995,4720.049999999999,"Your order for 500 sheets of high-quality glossy paper and 300 sheets of sturdy cardstock has been successfully processed. 
+
+- **High-Quality Glossy Paper:** 87 sheets are available for immediate delivery on April 1, 2025. An additional 213 sheets will arrive on April 12, 2025.
+- **Sturdy Cardstock:** 300 sheets have been fully ordered, with delivery scheduled for April 12, 2025.
+
+The total cost for the order is $172.57, reflecting the purchase of glossy paper; cardstock will be fulfilled as it becomes available. All items will meet your delivery deadline of April 15, 2025."
+11,2025-04-08,45791.439999999995,4720.049999999999,"Order Summary:
+
+- **A3 Glossy Paper**: 463 sheets were ordered, but only 41 sheets could be recorded for sale due to stock limitations. The remainder (37 sheets) is on order and expected to arrive by April 9, 2025. The sales for these sheets could not be fulfilled yet, pending further stock availability.
+
+- **A4 Matte Paper**: Successfully fulfilled the sale for 310 sheets at a total cost of $55.80, with an expected availability on April 12, 2025, ensuring the customer deadline of April 15, 2025, is met.
+
+Total Cost for A4 Matte Paper: $55.80.
+
+We suggest keeping track of the stock for A3 glossy paper to fulfill the remaining order shortly."
+14,2025-04-09,45917.53999999999,4627.0,"Your order has been successfully placed for the following items with a delivery date set for April 15, 2025:
+
+1. **Cardstock**: 595 sheets for **$89.25**
+2. **Glitter Paper**: 220 sheets for **$59.77**
+3. **Letterhead Paper**: 220 sheets for **$32.60**
+4. **Banner Paper**: 793 sheets (price included in the total)
+5. **Large Poster Paper (24x36 inches)**: 699 sheets (price included in the total)
+
+**Total Cost**: $181.62
+
+Thank you for your order!"
+15,2025-04-12,45905.200000000004,4664.499999999999,"Unfortunately, we cannot fulfill your order for the requested high-quality paper supplies by the deadline of April 15, 2025. The stock for both A4 white paper and A3 colored paper is currently out, and the cardboard for signage is not a listed catalogue item. 
+
+The available items are lines with the following details, but delivery would not meet your deadline:
+- 10,000 sheets of A4 white paper could become available after your required deadline.
+- 5,000 sheets of A3 colored paper could also be delivered after the deadline.
+
+If you're open to alternative products, please let us know, as we have other types of paper such as cardstock and Kraft paper available in stock. We recommend placing a new order with adjustments that could be met by your deadlines."
+16,2025-04-13,45562.65000000001,4932.249999999999,"We can fulfill your order for 200 sheets of colorful construction paper, which will be priced at a total of $17.29 after applying a 5% bulk discount. However, we are unable to fulfill the requests for 500 sheets of A4 printer paper and 100 sheets of poster board as they are currently out of stock and cannot be reordered in time to meet the delivery deadline of April 15, 2025. The earliest delivery dates possible for these items are April 17, 2025. If you would like to explore alternative products or suppliers for the A4 printer paper and poster board, please let us know."
+17,2025-04-14,45667.850000000006,4932.249999999999,"Unfortunately, we are unable to fulfill your order for the supplies for the upcoming reception by April 15, 2025. Here's a summary of the situation:
+
+1. **A4 White Printer Paper:** Out of stock, with no delivery available before April 21, 2025.
+2. **A3 Colored Paper (Assorted Colors):** Out of stock, with no delivery available before April 18, 2025.
+3. **Table Napkins (White):** Out of stock, with no delivery available before April 18, 2025.
+4. **Paper Cups (Biodegradable):** Out of stock, with no delivery available before April 18, 2025.
+5. **Paper Plates (Biodegradable):** We can provide 500 plates at a total price of $58.50 after a 10% bulk discount; however, they will be available for delivery by April 15, 2025, which is after your needed date.
+
+Considering these circumstances, we currently cannot fulfill any lines of your order on time. Please let us know if you'd like to adjust your request or consider other alternatives."
+18,2025-04-14,45931.100000000006,4707.249999999999,"The order for paper supplies has been processed as follows: 
+
+- 500 sheets of Cardstock have been successfully recorded for delivery on April 15, 2025, at a total cost of $87.75.
+
+Unfortunately, the Standard printing paper and Colored paper in assorted colors could not be fulfilled due to being out of stock, and restock orders were rejected.  
+
+Thank you for your order, and if you need further assistance or would like to explore alternatives for the unavailable items, feel free to ask!"
+19,2025-04-15,46192.99,3616.0999999999995,"Unfortunately, we cannot fully fulfill your order as follows:
+
+- **A4 Glossy Paper:** Unable to fulfill the order as we have a stock shortage of 2000 sheets. The available stock (200 sheets) will be delivered on **April 22, 2025**, which misses your deadline.
+
+- **A3 Matte Paper:** We can supply only **20 sheets** out of the requested **1500 sheets**. The additional stock will also arrive on **April 22, 2025**.
+
+- **Cardstock Assorted Colors:** Stock is unavailable; none can be supplied, and the delivery is also expected on **April 22, 2025**.
+
+We deeply apologize for these inconveniences. Since the key items cannot be delivered by your needed date, we recommend considering alternative materials or adjusting your timeline if possible."
+20,2025-04-17,46192.99,3616.0999999999995,"Unfortunately, we could not fulfill your original order of 5,000 flyers, 2,000 posters, and 10,000 tickets as all these items are unavailable. Here is a summary of the situation:
+
+- **Flyers**: Not in stock (0 available)
+- **Posters**: Not in stock (0 available)
+- **Tickets**: Not listed in our catalog
+
+As alternatives, we found:
+- **Invitation Cards**: 526 available, priced at $0.65 each (total $2762.50 with a 15% bulk discount)
+- **Table Covers**: 736 available, priced at $1.95 each (total $3315.00 with a 15% bulk discount)
+
+If you would like to order these alternatives, please let us know. Total price for the alternatives would be **$6077.50** with the discounts applied."

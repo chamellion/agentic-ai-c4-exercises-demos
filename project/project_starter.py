@@ -588,32 +588,400 @@ def search_quote_history(search_terms: List[str], limit: int = 5) -> List[Dict]:
 ########################
 ########################
 
+import json
+import re
+import difflib
 
-# Set up and load your env parameters and instantiate your model.
+from smolagents import ToolCallingAgent, OpenAIServerModel, tool
+
+dotenv.load_dotenv()
+
+# Exact catalogue names -> unit price (this is also what we pay suppliers per unit)
+CATALOG: Dict[str, float] = {p["item_name"]: p["unit_price"] for p in paper_supplies}
+
+SELL_MARKUP = 1.30            # selling price = unit_price * markup, before bulk discount
+CASH_RESERVE = 500.0          # never let a restock take cash below this
+# (minimum units on a line, discount) - highest matching tier applies
+BULK_TIERS = [(1000, 0.15), (500, 0.10), (100, 0.05), (0, 0.0)]
 
 
-"""Set up tools for your agents to use, these should be methods that combine the database functions above
- and apply criteria to them to ensure that the flow of the system is correct."""
+def build_model() -> OpenAIServerModel:
+    """Create the LLM client (OpenAI-compatible Vocareum proxy)."""
+    return OpenAIServerModel(
+        model_id="gpt-4o-mini",
+        api_base="https://openai.vocareum.com/v1",
+        api_key=os.getenv("UDACITY_OPENAI_API_KEY"),
+    )
 
 
-# Tools for inventory agent
+# ---------------------------------------------------------------------------
+# Small internal helpers (not exposed to the agents)
+# ---------------------------------------------------------------------------
+def _json(obj) -> str:
+    return json.dumps(obj, default=lambda o: o.item() if hasattr(o, "item") else str(o))
 
 
-# Tools for quoting agent
+def _iso(date_value: str) -> str:
+    """Normalise any parseable date string to YYYY-MM-DD."""
+    return pd.to_datetime(date_value).strftime("%Y-%m-%d")
 
 
-# Tools for ordering agent
+def _rank_items(description: str) -> list:
+    """Score every catalogue item against a free-text description (best first)."""
+    wanted = _tokens(description)
+    scored = []
+    for name, price in CATALOG.items():
+        tokens = _tokens(name)
+        overlap = len(wanted & tokens) / max(len(wanted | tokens), 1)
+        ratio = difflib.SequenceMatcher(None, description.lower(), name.lower()).ratio()
+        scored.append({"item_name": name, "unit_price": price, "score": round(0.6 * overlap + 0.4 * ratio, 2)})
+    scored.sort(key=lambda r: r["score"], reverse=True)
+    return scored
 
 
-# Set up your agents and create an orchestration agent that will manage them.
+def _resolve_item(item_name: str) -> str:
+    """Return the exact catalogue name. Exact (case-insensitive) match first; otherwise accept the
+    best fuzzy match only when it is confident and clearly ahead of the runner-up, so that agents
+    passing the customer's wording between each other still hit the same catalogue item."""
+    for name in CATALOG:
+        if name.lower() == item_name.strip().lower():
+            return name
+    ranked = _rank_items(item_name)
+    best, second = ranked[0], ranked[1]
+    if best["score"] >= 0.4 and best["score"] - second["score"] >= 0.05:
+        return best["item_name"]
+    raise ValueError(
+        f"'{item_name}' is not a catalogue item (closest: {best['item_name']}, score {best['score']}). "
+        "If the company does not sell it, report it as unavailable."
+    )
+
+
+def _stock(item_name: str, date_iso: str) -> int:
+    return int(get_stock_level(item_name, date_iso)["current_stock"].iloc[0])
+
+
+_STOP = {"sheets", "sheet", "of", "the", "a", "an", "in", "for", "and", "assorted",
+         "various", "different", "colors", "reams", "ream", "packs", "pack", "rolls"}
+
+
+def _tokens(text_value: str) -> set:
+    words = re.findall(r"[a-z0-9]+", text_value.lower())
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w not in _STOP}
+
+
+# ---------------------------------------------------------------------------
+# Tools for the INVENTORY agent
+# ---------------------------------------------------------------------------
+@tool
+def find_catalog_item(description: str) -> str:
+    """Map a customer's wording of a product to the exact catalogue item names.
+    Always call this before any other tool when the item name is not already exact.
+
+    Args:
+        description: The product as the customer wrote it, e.g. 'heavy cardstock (white)'.
+
+    Returns:
+        JSON list of the 5 closest catalogue items with unit_price and a match score (0-1).
+        A best score below 0.35 means the item is probably not sold by the company.
+    """
+    return _json(_rank_items(description)[:5])
+
+
+@tool
+def check_stock(item_name: str, as_of_date: str) -> str:
+    """Get the units in stock for ONE item on a date (uses get_stock_level).
+
+    Args:
+        item_name: Exact catalogue item name.
+        as_of_date: Date to check, YYYY-MM-DD.
+
+    Returns:
+        JSON with item_name, as_of_date and in_stock (units), or an error message.
+    """
+    try:
+        name, day = _resolve_item(item_name), _iso(as_of_date)
+        return _json({"item_name": name, "as_of_date": day, "in_stock": _stock(name, day)})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def list_inventory(as_of_date: str) -> str:
+    """List every item currently in stock with its units (uses get_all_inventory).
+    Useful to suggest alternatives when an item is out of stock.
+
+    Args:
+        as_of_date: Date to check, YYYY-MM-DD.
+
+    Returns:
+        JSON object mapping item_name to units in stock (zero-stock items are omitted).
+    """
+    try:
+        return _json(get_all_inventory(_iso(as_of_date)))
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def check_delivery(order_date: str, quantity: int) -> str:
+    """Estimate when a supplier order placed on order_date would arrive
+    (uses get_supplier_delivery_date: <=10 units same day, <=100 +1 day, <=1000 +4 days, more +7 days).
+
+    Args:
+        order_date: Date the order would be placed, YYYY-MM-DD.
+        quantity: Number of units to order.
+
+    Returns:
+        JSON with estimated_delivery (YYYY-MM-DD).
+    """
+    try:
+        return _json({"estimated_delivery": get_supplier_delivery_date(_iso(order_date), int(quantity))})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def check_cash(as_of_date: str) -> str:
+    """Get the company's cash balance on a date (uses get_cash_balance).
+    Check this before approving a large restock.
+
+    Args:
+        as_of_date: Date to check, YYYY-MM-DD.
+
+    Returns:
+        JSON with cash_balance in dollars.
+    """
+    try:
+        return _json({"cash_balance": round(get_cash_balance(_iso(as_of_date)), 2)})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def reorder_stock(item_name: str, quantity: int, order_date: str, deadline_date: str) -> str:
+    """Buy stock from the supplier (uses create_transaction type 'stock_orders').
+    The purchase is dated on the supplier's delivery date, so the stock only counts once delivered.
+    Rejected automatically if the delivery would miss the deadline or cash would fall below the reserve.
+
+    Args:
+        item_name: Exact catalogue item name.
+        quantity: Units to buy. Order only the shortfall plus a small buffer.
+        order_date: Date the order is placed (the request date), YYYY-MM-DD.
+        deadline_date: Customer's required delivery date YYYY-MM-DD, or an empty string if none.
+
+    Returns:
+        JSON with status 'ordered' or 'rejected', the supplier delivery date and a reason.
+    """
+    try:
+        name, day, qty = _resolve_item(item_name), _iso(order_date), int(quantity)
+        if qty <= 0:
+            return _json({"status": "not_needed", "reason": "Quantity is zero: stock is already sufficient, nothing was ordered."})
+        eta = get_supplier_delivery_date(day, qty)
+        if deadline_date.strip() and eta > _iso(deadline_date):
+            return _json({"status": "rejected", "delivery_date": eta,
+                          "reason": f"Supplier cannot deliver {qty} units before {_iso(deadline_date)} (earliest {eta})."})
+        cost = round(CATALOG[name] * qty, 2)
+        cash = get_cash_balance(eta)
+        if cash - cost < CASH_RESERVE:
+            return _json({"status": "rejected", "reason": f"Insufficient cash: cost ${cost}, available ${cash:.2f}."})
+        create_transaction(name, "stock_orders", qty, cost, eta)
+        return _json({"status": "ordered", "item_name": name, "quantity": qty, "cost": cost, "delivery_date": eta})
+    except Exception as e:
+        return _json({"status": "rejected", "reason": str(e)})
+
+
+# ---------------------------------------------------------------------------
+# Tools for the QUOTING agent
+# ---------------------------------------------------------------------------
+@tool
+def find_past_quotes(search_terms: str) -> str:
+    """Look up similar historical quotes for price reference (uses search_quote_history).
+
+    Args:
+        search_terms: One to three broad keywords separated by commas, e.g. 'cardstock,ceremony'.
+            All terms must match, so keep them few and general.
+
+    Returns:
+        JSON list of up to 5 past quotes (request excerpt, total_amount, explanation).
+    """
+    try:
+        terms = [t.strip() for t in search_terms.split(",") if t.strip()]
+        rows = search_quote_history(terms, limit=5)
+        for r in rows:
+            r["original_request"] = str(r["original_request"])[:200]
+            r["quote_explanation"] = str(r["quote_explanation"])[:300]
+        return _json(rows)
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def build_quote(items_json: str) -> str:
+    """Price an order with bulk discounts. Prices come from the catalogue unit price with a fixed
+    markup; discount per line: 100-499 units 5%, 500-999 units 10%, 1000+ units 15%.
+    Only include lines that inventory confirmed can be fulfilled.
+
+    Args:
+        items_json: JSON list like [{"item_name": "Cardstock", "quantity": 200}] with exact catalogue names.
+
+    Returns:
+        JSON with per-line unit_price, discount, line_total, the order total and a customer-friendly explanation.
+    """
+    try:
+        lines, total = [], 0.0
+        for entry in json.loads(items_json):
+            name, qty = _resolve_item(entry["item_name"]), int(entry["quantity"])
+            discount = next(d for threshold, d in BULK_TIERS if qty >= threshold)
+            unit = round(CATALOG[name] * SELL_MARKUP, 4)
+            line_total = round(unit * qty * (1 - discount), 2)
+            total += line_total
+            lines.append({"item_name": name, "quantity": qty, "unit_price": unit,
+                          "bulk_discount": f"{int(discount * 100)}%", "line_total": line_total})
+        explanation = "; ".join(
+            f"{l['quantity']} x {l['item_name']} at ${l['unit_price']:.2f}"
+            + (f" with {l['bulk_discount']} bulk discount" if l["bulk_discount"] != "0%" else "")
+            + f" = ${l['line_total']:.2f}" for l in lines)
+        return _json({"lines": lines, "total": round(total, 2), "explanation": explanation})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+# ---------------------------------------------------------------------------
+# Tools for the SALES FULFILMENT agent
+# ---------------------------------------------------------------------------
+@tool
+def record_sale(item_name: str, quantity: int, total_price: float, sale_date: str, deadline_date: str) -> str:
+    """Finalise one order line: records a sale (uses create_transaction type 'sales').
+    Refuses automatically if stock on sale_date is too low or sale_date is after the deadline.
+
+    Args:
+        item_name: Exact catalogue item name.
+        quantity: Units sold.
+        total_price: Line total from the quote, in dollars.
+        sale_date: Date the goods are available/shipped (request date, or restock delivery date), YYYY-MM-DD.
+        deadline_date: Customer's required delivery date YYYY-MM-DD, or an empty string if none.
+
+    Returns:
+        JSON with status 'sold' or 'rejected' and a reason.
+    """
+    try:
+        name, day, qty = _resolve_item(item_name), _iso(sale_date), int(quantity)
+        if deadline_date.strip() and day > _iso(deadline_date):
+            return _json({"status": "rejected", "reason": f"Goods available {day}, after the {_iso(deadline_date)} deadline."})
+        available = _stock(name, day)
+        if available < qty:
+            return _json({"status": "rejected", "reason": f"Only {available} units of {name} available on {day}, need {qty}."})
+        sale_id = create_transaction(name, "sales", qty, float(total_price), day)
+        return _json({"status": "sold", "transaction_id": sale_id, "item_name": name, "quantity": qty,
+                      "total_price": total_price, "delivery_date": day})
+    except Exception as e:
+        return _json({"status": "rejected", "reason": str(e)})
+
+
+@tool
+def financial_report(as_of_date: str) -> str:
+    """Company health check before/after large orders (uses generate_financial_report).
+
+    Args:
+        as_of_date: Report date, YYYY-MM-DD.
+
+    Returns:
+        JSON with cash_balance, inventory_value, total_assets and top_selling_products.
+    """
+    try:
+        r = generate_financial_report(_iso(as_of_date))
+        return _json({k: r[k] for k in ("as_of_date", "cash_balance", "inventory_value", "total_assets", "top_selling_products")})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+# ---------------------------------------------------------------------------
+# Agents
+# ---------------------------------------------------------------------------
+def build_agents(model) -> ToolCallingAgent:
+    inventory_agent = ToolCallingAgent(
+        name="inventory_agent",
+        description=(
+            "Owns stock levels and supplier lead times. Give it items, quantities, the request date and the customer's "
+            "deadline. It maps names to the catalogue, checks stock, and reorders only the shortfall when the supplier "
+            "can meet the deadline and cash allows. Reports per item: can_fulfil, available date, or the reason it cannot."
+        ),
+        tools=[find_catalog_item, check_stock, list_inventory, check_delivery, check_cash, reorder_stock],
+        model=model,
+        max_steps=14,
+        verbosity_level=0,
+        instructions=(
+            "You are the inventory manager. For each requested item: 1) find_catalog_item to get the exact name "
+            "(if nothing scores >= 0.35, report it as not sold). 2) check_stock on the request date. "
+            "3) If stock is short, call reorder_stock for the shortfall (plus at most 10% buffer) with the request date "
+            "and the customer's deadline. Never reorder when stock is enough. If reorder is rejected, report the "
+            "reason. Final answer: one line per item with exact catalogue name, quantity, can_fulfil yes/no, "
+            "date goods are available (request date if already in stock, else the supplier delivery date) and the reason if no."
+        ),
+    )
+    quoting_agent = ToolCallingAgent(
+        name="quoting_agent",
+        description=(
+            "Owns pricing. Give it ONLY the fulfillable lines (exact catalogue names and quantities) and the customer "
+            "context. It checks similar past quotes and returns a quote with bulk discounts, per-line and total."
+        ),
+        tools=[find_past_quotes, build_quote],
+        model=model,
+        max_steps=8,
+        verbosity_level=0,
+        instructions=(
+            "You are the pricing specialist. Optionally call find_past_quotes with 1-3 broad keywords for context, "
+            "then call build_quote with the given lines. Return the totals and explanation exactly as build_quote "
+            "gives them; never invent prices."
+        ),
+    )
+    sales_agent = ToolCallingAgent(
+        name="sales_fulfilment_agent",
+        description=(
+            "Owns finalising accepted orders. Give it each line to sell (exact name, quantity, line total from the quote, "
+            "date goods are available, customer deadline). It records the sale if stock and deadline allow, and can run a "
+            "financial health report."
+        ),
+        tools=[record_sale, financial_report],
+        model=model,
+        max_steps=10,
+        verbosity_level=0,
+        instructions=(
+            "You finalise orders. Call record_sale once per line using the quoted line total and the availability date. "
+            "For orders with total over $1,000 call financial_report first. Report each line as sold or rejected with the reason."
+        ),
+    )
+    orchestrator = ToolCallingAgent(
+        name="orchestrator",
+        tools=[],
+        managed_agents=[inventory_agent, quoting_agent, sales_agent],
+        model=model,
+        max_steps=15,
+        verbosity_level=0,
+        instructions=(
+            "You are the customer-facing orchestrator for Beaver's Choice Paper Company. Workflow for every request: "
+            "1) Extract each item, quantity, the request date and the delivery deadline. Quantities are in catalogue "
+            "units (sheets for paper); convert 1 ream = 500 sheets. Pass exact numbers to every agent. "
+            "2) Ask inventory_agent about ALL items (always pass the request date and deadline). "
+            "3) Ask quoting_agent to price only the lines inventory says can be fulfilled. "
+            "4) Treat the customer as accepting the quote and ask sales_fulfilment_agent to record each line, passing the "
+            "line total, availability date and deadline. "
+            "5) Reply to the customer. Fulfil what is possible; for any line that is impossible (not sold, stock or supplier "
+            "delivery cannot meet the deadline, insufficient funds) say clearly why and, if useful, suggest an alternative. "
+            "Customer reply must include: lines fulfilled with price and delivery date, bulk discount applied, the order "
+            "total, and the reason for every rejected line. Never reveal internal costs, margins, cash, or tool names. "
+            "Always include dates in every task you delegate."
+        ),
+    )
+    return orchestrator
 
 
 # Run your test scenarios by writing them here. Make sure to keep track of them.
 
 def run_test_scenarios():
-    
+
     print("Initializing Database...")
-    init_database()
+    init_database(db_engine)
     try:
         quote_requests_sample = pd.read_csv("quote_requests_sample.csv")
         quote_requests_sample["request_date"] = pd.to_datetime(
@@ -631,13 +999,7 @@ def run_test_scenarios():
     current_cash = report["cash_balance"]
     current_inventory = report["inventory_value"]
 
-    ############
-    ############
-    ############
-    # INITIALIZE YOUR MULTI AGENT SYSTEM HERE
-    ############
-    ############
-    ############
+    orchestrator = build_agents(build_model())
 
     results = []
     for idx, row in quote_requests_sample.iterrows():
@@ -652,15 +1014,10 @@ def run_test_scenarios():
         # Process request
         request_with_date = f"{row['request']} (Date of request: {request_date})"
 
-        ############
-        ############
-        ############
-        # USE YOUR MULTI AGENT SYSTEM TO HANDLE THE REQUEST
-        ############
-        ############
-        ############
-
-        # response = call_your_multi_agent_system(request_with_date)
+        try:
+            response = str(orchestrator.run(request_with_date))
+        except Exception as e:
+            response = f"We were unable to process this request: {e}"
 
         # Update state
         report = generate_financial_report(request_date)
