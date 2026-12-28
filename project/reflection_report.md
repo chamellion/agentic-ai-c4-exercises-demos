@@ -21,15 +21,14 @@ Strengths:
 - Cash balance changed across the run (11 different values), so sales and restocks were really recorded in the database.
 - Several orders were fulfilled in full or in part, for example requests 1, 2, 4, 7, 14 and 18, with a price per line and a bulk discount where it applied.
 - Impossible requests were not forced through. Requests 3, 6, 15, 17, 19 and 20 were refused or only partly filled, and the reply explained why (not enough stock, delivery too late for the deadline, or an item the company does not sell).
-- Replies give the customer the totals, the delivery date and the reason for each decision, without showing costs, margins or error messages.
+- The customer reply is built in code from the sales and rejection records, not written freely by the language model. Each total is the sum of the lines actually sold, prices come from the quote, and delivery dates are checked against the deadline before a sale is recorded. Each unsupplied item has a reason. Internal errors are logged and never shown to the customer.
 
 Weaknesses:
-- Some replies for partly fulfilled orders (for example requests 10 and 11) are confusing about what was sold and what was not.
-- A few replies use internal wording such as "shortfall".
-- I did not check every reply line by line against the database.
+- Replies can list many unsupplied items when stock is low, because the sample data has little stock at the start.
+- The customer is assumed to accept every quote, so there is no negotiation step.
 
 ## Suggestions for improvement
 
-1. **Check replies against the database before sending.** Add a step that compares the final reply to the transactions actually recorded, so the customer message cannot contradict what happened. This would fix the confusing partial-order replies.
+1. **Offer alternatives for out-of-stock items.** When an item is unavailable, the inventory agent could suggest similar items that are in stock, so fewer requests end in a refusal.
 2. **Use past quotes to set prices.** Prices currently come from a fixed markup and fixed discount levels. Using the historical quotes to set prices by order size and event type would make quotes more competitive.
-3. **Offer alternatives for out-of-stock items.** When an item is unavailable, the inventory agent could suggest similar items that are in stock, so fewer requests end in a refusal.
+3. **Let the customer accept or change the quote.** A customer agent could accept, decline or ask for a different quantity, which would test the system more realistically.
