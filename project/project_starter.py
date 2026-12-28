@@ -588,32 +588,535 @@ def search_quote_history(search_terms: List[str], limit: int = 5) -> List[Dict]:
 ########################
 ########################
 
+import json
+import re
+import difflib
 
-# Set up and load your env parameters and instantiate your model.
+from smolagents import ToolCallingAgent, OpenAIServerModel, tool
+
+dotenv.load_dotenv()
+
+# Exact catalogue names -> unit price (this is also what we pay suppliers per unit)
+CATALOG: Dict[str, float] = {p["item_name"]: p["unit_price"] for p in paper_supplies}
+
+SELL_MARKUP = 1.30            # selling price = unit_price * markup, before bulk discount
+CASH_RESERVE = 500.0          # never let a restock take cash below this
+# (minimum units on a line, discount) - highest matching tier applies
+BULK_TIERS = [(1000, 0.15), (500, 0.10), (100, 0.05), (0, 0.0)]
+
+# Record of the request being processed. register_request stores the original, normalised request
+# lines; every tool checks its action against them, and the customer reply is built from them
+# (requested minus sold), not from the LLM's wording.
+order_record = {"text": "", "request": None, "quoted": {}, "sold": {}, "reasons": {}}
 
 
-"""Set up tools for your agents to use, these should be methods that combine the database functions above
- and apply criteria to them to ensure that the flow of the system is correct."""
+def _reset_order_record() -> None:
+    order_record.update(request=None, quoted={}, sold={}, reasons={})
 
 
-# Tools for inventory agent
+def _active_request() -> dict:
+    """Return the registered request or raise if the orchestrator has not registered one yet."""
+    if order_record["request"] is None:
+        raise ValueError("No request registered yet. The orchestrator must call register_request first.")
+    return order_record["request"]
 
 
-# Tools for quoting agent
+def _note_reason(item: str, reason: str, overwrite: bool = False) -> None:
+    """Remember why a requested item (or part of it) could not be supplied."""
+    request = order_record["request"]
+    if request and item in request["lines"] and (overwrite or item not in order_record["reasons"]):
+        order_record["reasons"][item] = reason
 
 
-# Tools for ordering agent
+def build_model() -> OpenAIServerModel:
+    """Create the LLM client (OpenAI-compatible Vocareum proxy)."""
+    return OpenAIServerModel(
+        model_id="gpt-4o-mini",
+        api_base="https://openai.vocareum.com/v1",
+        api_key=os.getenv("UDACITY_OPENAI_API_KEY"),
+    )
 
 
-# Set up your agents and create an orchestration agent that will manage them.
+# ---------------------------------------------------------------------------
+# Small internal helpers (not exposed to the agents)
+# ---------------------------------------------------------------------------
+def _json(obj) -> str:
+    return json.dumps(obj, default=lambda o: o.item() if hasattr(o, "item") else str(o))
+
+
+def _iso(date_value: str) -> str:
+    """Normalise any parseable date string to YYYY-MM-DD."""
+    return pd.to_datetime(date_value).strftime("%Y-%m-%d")
+
+
+def _rank_items(description: str) -> list:
+    """Score every catalogue item against a free-text description (best first)."""
+    wanted = _tokens(description)
+    scored = []
+    for name, price in CATALOG.items():
+        tokens = _tokens(name)
+        overlap = len(wanted & tokens) / max(len(wanted | tokens), 1)
+        ratio = difflib.SequenceMatcher(None, description.lower(), name.lower()).ratio()
+        scored.append({"item_name": name, "unit_price": price, "score": round(0.6 * overlap + 0.4 * ratio, 2)})
+    scored.sort(key=lambda r: r["score"], reverse=True)
+    return scored
+
+
+def _resolve_item(item_name: str) -> str:
+    """Return the exact catalogue name. Exact (case-insensitive) match first; otherwise accept the
+    best fuzzy match only when it is confident and clearly ahead of the runner-up, so that agents
+    passing the customer's wording between each other still hit the same catalogue item."""
+    for name in CATALOG:
+        if name.lower() == item_name.strip().lower():
+            return name
+    ranked = _rank_items(item_name)
+    best, second = ranked[0], ranked[1]
+    # A different paper size (e.g. A3 vs A4) is a different product, never a match
+    wanted_sizes = set(re.findall(r"\ba\d\b", item_name.lower()))
+    best_sizes = set(re.findall(r"\ba\d\b", best["item_name"].lower()))
+    if best_sizes and wanted_sizes and not wanted_sizes <= best_sizes:
+        raise ValueError(f"'{item_name}' is a different size from our closest item ({best['item_name']}).")
+    if best["score"] >= 0.4 and best["score"] - second["score"] >= 0.05:
+        return best["item_name"]
+    raise ValueError(
+        f"'{item_name}' is not a catalogue item (closest: {best['item_name']}, score {best['score']}). "
+        "If the company does not sell it, report it as unavailable."
+    )
+
+
+def _stock(item_name: str, date_iso: str) -> int:
+    return int(get_stock_level(item_name, date_iso)["current_stock"].iloc[0])
+
+
+_STOP = {"sheets", "sheet", "of", "the", "a", "an", "in", "for", "and", "assorted",
+         "various", "different", "colors", "reams", "ream", "packs", "pack", "rolls"}
+
+
+def _tokens(text_value: str) -> set:
+    words = re.findall(r"[a-z0-9]+", text_value.lower())
+    return {w[:-1] if len(w) > 3 and w.endswith("s") else w for w in words if w not in _STOP}
+
+
+# ---------------------------------------------------------------------------
+# Tool for the ORCHESTRATOR agent
+# ---------------------------------------------------------------------------
+@tool
+def register_request(items_json: str, request_date: str, deadline_date: str) -> str:
+    """Store the customer's original request. Must be the first tool call for every request.
+    Items are matched to the catalogue; items we do not sell are remembered as not available.
+
+    Args:
+        items_json: JSON list like [{"item_name": "heavy cardstock", "quantity": 200}] using the customer's
+            wording and quantities in units (1 ream = 500 sheets). One entry per requested line.
+        request_date: Date of the request, YYYY-MM-DD.
+        deadline_date: Customer's required delivery date YYYY-MM-DD, or an empty string if none.
+
+    Returns:
+        JSON with the normalised request: exact catalogue names with requested quantities, and not_sold items.
+    """
+    try:
+        lines, unmatched = {}, []
+        # Validate against the original request text: quantities must be numbers written in it
+        # (or reams x 500) and the request date is read from it, not taken from the LLM.
+        text = order_record["text"]
+        written = {int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", text)}
+        allowed = written | {n * 500 for n in written}
+        found_date = re.search(r"Date of request: (\d{4}-\d{2}-\d{2})", text)
+        request_date = found_date.group(1) if found_date else request_date
+        for entry in json.loads(items_json):
+            wording, qty = str(entry["item_name"]), int(entry["quantity"])
+            if text and qty not in allowed:
+                return _json({"error": f"Quantity {qty} for '{wording}' does not appear in the customer's request. "
+                                       "Use the quantities written in the request (1 ream = 500 sheets)."})
+            if qty <= 0:
+                continue
+            try:
+                name = _resolve_item(wording)
+                lines[name] = lines.get(name, 0) + qty
+            except ValueError:
+                unmatched.append(wording)
+        request = {"request_date": _iso(request_date),
+                   "deadline": _iso(deadline_date) if deadline_date.strip() else "",
+                   "lines": lines, "unmatched": unmatched}
+        order_record["request"] = request
+        return _json({"request_date": request["request_date"], "deadline": request["deadline"],
+                      "lines": lines, "not_sold": unmatched})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+# ---------------------------------------------------------------------------
+# Tools for the INVENTORY agent
+# ---------------------------------------------------------------------------
+@tool
+def find_catalog_item(description: str) -> str:
+    """Map a customer's wording of a product to the exact catalogue item names.
+    Always call this before any other tool when the item name is not already exact.
+
+    Args:
+        description: The product as the customer wrote it, e.g. 'heavy cardstock (white)'.
+
+    Returns:
+        JSON list of the 5 closest catalogue items with unit_price and a match score (0-1).
+        A best score below 0.35 means the item is probably not sold by the company.
+    """
+    return _json(_rank_items(description)[:5])
+
+
+@tool
+def check_stock(item_name: str, as_of_date: str) -> str:
+    """Get the units in stock for ONE item on a date (uses get_stock_level).
+
+    Args:
+        item_name: Exact catalogue item name.
+        as_of_date: Date to check, YYYY-MM-DD.
+
+    Returns:
+        JSON with item_name, as_of_date and in_stock (units), or an error message.
+    """
+    try:
+        name, day = _resolve_item(item_name), _iso(as_of_date)
+        return _json({"item_name": name, "as_of_date": day, "in_stock": _stock(name, day)})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def list_inventory(as_of_date: str) -> str:
+    """List every item currently in stock with its units (uses get_all_inventory).
+    Useful to suggest alternatives when an item is out of stock.
+
+    Args:
+        as_of_date: Date to check, YYYY-MM-DD.
+
+    Returns:
+        JSON object mapping item_name to units in stock (zero-stock items are omitted).
+    """
+    try:
+        return _json(get_all_inventory(_iso(as_of_date)))
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def check_delivery(order_date: str, quantity: int) -> str:
+    """Estimate when a supplier order placed on order_date would arrive
+    (uses get_supplier_delivery_date: <=10 units same day, <=100 +1 day, <=1000 +4 days, more +7 days).
+
+    Args:
+        order_date: Date the order would be placed, YYYY-MM-DD.
+        quantity: Number of units to order.
+
+    Returns:
+        JSON with estimated_delivery (YYYY-MM-DD).
+    """
+    try:
+        return _json({"estimated_delivery": get_supplier_delivery_date(_iso(order_date), int(quantity))})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def check_cash(as_of_date: str) -> str:
+    """Get the company's cash balance on a date (uses get_cash_balance).
+    Check this before approving a large restock.
+
+    Args:
+        as_of_date: Date to check, YYYY-MM-DD.
+
+    Returns:
+        JSON with cash_balance in dollars.
+    """
+    try:
+        return _json({"cash_balance": round(get_cash_balance(_iso(as_of_date)), 2)})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def reorder_stock(item_name: str, quantity: int) -> str:
+    """Buy stock from the supplier (uses create_transaction type 'stock_orders').
+    The order is placed on the request date and recorded on the supplier's delivery date, so the stock only
+    counts once delivered. Rejected automatically if delivery would miss the customer's deadline or cash
+    would fall below the reserve. Only for items in the registered request.
+
+    Args:
+        item_name: Exact catalogue item name.
+        quantity: Units to buy. Only the shortfall plus a small buffer (this is not the requested quantity).
+
+    Returns:
+        JSON with status 'ordered', 'not_needed' or 'rejected', the supplier delivery date and a reason.
+    """
+    try:
+        request = _active_request()
+        name, qty = _resolve_item(item_name), int(quantity)
+        if name not in request["lines"]:
+            return _json({"status": "rejected", "reason": f"{name} is not part of this request."})
+        if qty <= 0:
+            return _json({"status": "not_needed", "reason": "Quantity is zero: stock is already sufficient, nothing was ordered."})
+        eta = get_supplier_delivery_date(request["request_date"], qty)
+        if request["deadline"] and eta > request["deadline"]:
+            _note_reason(name, f"the earliest delivery we can arrange is {eta}, after your required date of "
+                               f"{request['deadline']}.", overwrite=True)
+            return _json({"status": "rejected", "delivery_date": eta,
+                          "reason": f"Supplier cannot deliver {qty} units before {request['deadline']} (earliest {eta})."})
+        cost = round(CATALOG[name] * qty, 2)
+        cash = get_cash_balance(eta)
+        if cash - cost < CASH_RESERVE:
+            _note_reason(name, "we are unable to restock this item at the moment.", overwrite=True)
+            return _json({"status": "rejected", "reason": f"Insufficient cash: cost ${cost}, available ${cash:.2f}."})
+        create_transaction(name, "stock_orders", qty, cost, eta)
+        return _json({"status": "ordered", "item_name": name, "quantity": qty, "cost": cost, "delivery_date": eta})
+    except Exception as e:
+        return _json({"status": "rejected", "reason": str(e)})
+
+
+# ---------------------------------------------------------------------------
+# Tools for the QUOTING agent
+# ---------------------------------------------------------------------------
+@tool
+def find_past_quotes(search_terms: str) -> str:
+    """Look up similar historical quotes for price reference (uses search_quote_history).
+
+    Args:
+        search_terms: One to three broad keywords separated by commas, e.g. 'cardstock,ceremony'.
+            All terms must match, so keep them few and general.
+
+    Returns:
+        JSON list of up to 5 past quotes (request excerpt, total_amount, explanation).
+    """
+    try:
+        terms = [t.strip() for t in search_terms.split(",") if t.strip()]
+        rows = search_quote_history(terms, limit=5)
+        for r in rows:
+            r["original_request"] = str(r["original_request"])[:200]
+            r["quote_explanation"] = str(r["quote_explanation"])[:300]
+        return _json(rows)
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+@tool
+def build_quote(items_json: str) -> str:
+    """Price an order with bulk discounts. Prices come from the catalogue unit price with a fixed
+    markup; discount per line: 100-499 units 5%, 500-999 units 10%, 1000+ units 15%.
+    Only include lines that inventory confirmed can be fulfilled.
+
+    Args:
+        items_json: JSON list like [{"item_name": "Cardstock", "quantity": 200}] with exact catalogue names.
+
+    Returns:
+        JSON with per-line unit_price, discount, line_total, the order total and a customer-friendly explanation.
+    """
+    try:
+        lines, total = [], 0.0
+        requested = _active_request()["lines"]
+        for entry in json.loads(items_json):
+            name, qty = _resolve_item(entry["item_name"]), int(entry["quantity"])
+            if name not in requested or qty > requested[name]:
+                raise ValueError(f"{name}: quote at most the requested quantity ({requested.get(name, 0)}).")
+            discount = next(d for threshold, d in BULK_TIERS if qty >= threshold)
+            unit = round(CATALOG[name] * SELL_MARKUP, 4)
+            line_total = round(unit * qty * (1 - discount), 2)
+            total += line_total
+            lines.append({"item_name": name, "quantity": qty, "unit_price": unit,
+                          "bulk_discount": f"{int(discount * 100)}%", "line_total": line_total})
+            order_record["quoted"][name] = {"unit_net": line_total / qty, "discount": f"{int(discount * 100)}%"}
+        explanation = "; ".join(
+            f"{l['quantity']} x {l['item_name']} at ${l['unit_price']:.2f}"
+            + (f" with {l['bulk_discount']} bulk discount" if l["bulk_discount"] != "0%" else "")
+            + f" = ${l['line_total']:.2f}" for l in lines)
+        return _json({"lines": lines, "total": round(total, 2), "explanation": explanation})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+# ---------------------------------------------------------------------------
+# Tools for the SALES FULFILMENT agent
+# ---------------------------------------------------------------------------
+@tool
+def record_sale(item_name: str, quantity: int, sale_date: str) -> str:
+    """Finalise part or all of one requested line: records a sale (uses create_transaction type 'sales').
+    The price comes from the quote built for this item. Refuses automatically if the item or quantity was
+    not requested, the item was not quoted, stock on sale_date is too low, or sale_date is outside
+    request date <= sale_date <= deadline. Call it for every requested line so any refusal reason is recorded.
+
+    Args:
+        item_name: Exact catalogue item name.
+        quantity: Units to sell (at most the quantity still unsold for this line).
+        sale_date: Date the goods are available/shipped (request date, or restock delivery date), YYYY-MM-DD.
+
+    Returns:
+        JSON with status 'sold' or 'rejected' and a reason.
+    """
+    try:
+        request = _active_request()
+        name, day, qty = _resolve_item(item_name), _iso(sale_date), int(quantity)
+        if name not in request["lines"]:
+            return _json({"status": "rejected", "reason": f"{name} is not part of this request."})
+        remaining = request["lines"][name] - order_record["sold"].get(name, {}).get("quantity", 0)
+        if qty <= 0 or qty > remaining:
+            return _json({"status": "rejected", "reason": f"Only {remaining} units of {name} remain to be sold."})
+        if day < request["request_date"]:
+            return _json({"status": "rejected", "reason": f"Sale date {day} is before the request date {request['request_date']}."})
+        if request["deadline"] and day > request["deadline"]:
+            _note_reason(name, f"it could only be available on {day}, after your required date of {request['deadline']}.")
+            return _json({"status": "rejected", "reason": f"Goods available {day}, after the {request['deadline']} deadline."})
+        available = _stock(name, day)
+        if available < qty:
+            _note_reason(name, "this item is currently out of stock." if available <= 0
+                         else f"only {available} units are available by {day}.")
+            return _json({"status": "rejected", "reason": f"Only {available} units of {name} available on {day}, need {qty}."})
+        quote = order_record["quoted"].get(name)
+        if quote is None:
+            return _json({"status": "rejected", "reason": f"No quote exists for {name}. Get a quote first."})
+        price = round(quote["unit_net"] * qty, 2)
+        sale_id = create_transaction(name, "sales", qty, price, day)
+        sale = order_record["sold"].setdefault(
+            name, {"quantity": 0, "price": 0.0, "discount": quote["discount"], "delivery_date": day})
+        sale["quantity"] += qty
+        sale["price"] = round(sale["price"] + price, 2)
+        sale["delivery_date"] = max(sale["delivery_date"], day)
+        return _json({"status": "sold", "transaction_id": sale_id, "item_name": name, "quantity": qty,
+                      "total_price": price, "delivery_date": day})
+    except Exception as e:
+        return _json({"status": "rejected", "reason": str(e)})
+
+
+def build_customer_reply() -> str:
+    """Build the customer message from the original request and the verified sales only.
+    Each requested line shows what was sold; the unsold remainder (requested - sold) gets a reason."""
+    request, sold = order_record["request"], order_record["sold"]
+    if request is None:
+        return "We were unable to process your request right now. Please contact us and we will help."
+    lines = []
+    if sold:
+        lines.append("Your order has been confirmed:")
+        for name, sale in sold.items():
+            discount = f", {sale['discount']} bulk discount applied" if sale["discount"] != "0%" else ""
+            lines.append(f"- {sale['quantity']} x {name}: ${sale['price']:.2f}{discount}, "
+                         f"available by {sale['delivery_date']}")
+        lines.append(f"Order total: ${sum(sale['price'] for sale in sold.values()):.2f}")
+    unsupplied = []
+    for name, requested in request["lines"].items():
+        remaining = requested - sold.get(name, {}).get("quantity", 0)
+        if remaining > 0:
+            reason = order_record["reasons"].get(name, "we could not supply this item by your required date.")
+            label = f"remaining {remaining} x {name}" if name in sold else f"{remaining} x {name}"
+            unsupplied.append(f"- {label}: {reason}")
+    unsupplied += [f"- {wording}: this item is not part of our product range." for wording in request["unmatched"]]
+    if unsupplied:
+        lines.append("We could not supply the following:" if sold else "Unfortunately we could not supply your order:")
+        lines += unsupplied
+    return "\n".join(lines) if lines else "We could not find any items to process in your request."
+
+
+@tool
+def financial_report(as_of_date: str) -> str:
+    """Company health check before/after large orders (uses generate_financial_report).
+
+    Args:
+        as_of_date: Report date, YYYY-MM-DD.
+
+    Returns:
+        JSON with cash_balance, inventory_value, total_assets and top_selling_products.
+    """
+    try:
+        r = generate_financial_report(_iso(as_of_date))
+        return _json({k: r[k] for k in ("as_of_date", "cash_balance", "inventory_value", "total_assets", "top_selling_products")})
+    except Exception as e:
+        return _json({"error": str(e)})
+
+
+# ---------------------------------------------------------------------------
+# Agents
+# ---------------------------------------------------------------------------
+def build_agents(model) -> ToolCallingAgent:
+    inventory_agent = ToolCallingAgent(
+        name="inventory_agent",
+        description=(
+            "Owns stock levels and supplier lead times. Give it the registered request lines (exact names, "
+            "requested quantities) and the request date. It checks stock and reorders only the shortfall when the "
+            "supplier can meet the deadline and cash allows. Reports per item: can_fulfil, available date, or the reason it cannot."
+        ),
+        tools=[find_catalog_item, check_stock, list_inventory, check_delivery, check_cash, reorder_stock],
+        model=model,
+        max_steps=14,
+        verbosity_level=0,
+        instructions=(
+            "You are the inventory manager. For each requested line (exact catalogue name): 1) check_stock on the "
+            "request date. 2) If stock is short, call reorder_stock with only the shortfall (plus at most 10% buffer); "
+            "the requested quantity and the reorder quantity are different numbers. Never reorder when stock is enough. "
+            "If reorder is rejected, report the reason. Final answer: one line per item with exact catalogue name, "
+            "requested quantity, can_fulfil yes/no, date goods are available (request date if already in stock, else the "
+            "supplier delivery date), and units available on the request date if it cannot be fully supplied."
+        ),
+    )
+    quoting_agent = ToolCallingAgent(
+        name="quoting_agent",
+        description=(
+            "Owns pricing. Give it ONLY the fulfillable lines (exact catalogue names and quantities) and the customer "
+            "context. It checks similar past quotes and returns a quote with bulk discounts, per-line and total."
+        ),
+        tools=[find_past_quotes, build_quote],
+        model=model,
+        max_steps=8,
+        verbosity_level=0,
+        instructions=(
+            "You are the pricing specialist. Optionally call find_past_quotes with 1-3 broad keywords for context, "
+            "then call build_quote with the given lines. Return the totals and explanation exactly as build_quote "
+            "gives them; never invent prices."
+        ),
+    )
+    sales_agent = ToolCallingAgent(
+        name="sales_fulfilment_agent",
+        description=(
+            "Owns finalising accepted orders. Give it every requested line (exact name, requested quantity, "
+            "date goods are available). It records the sale if the request, stock and dates allow, and can run a "
+            "financial health report."
+        ),
+        tools=[record_sale, financial_report],
+        model=model,
+        max_steps=10,
+        verbosity_level=0,
+        instructions=(
+            "You finalise orders. Call record_sale for EVERY requested line with the requested quantity and the date the "
+            "goods are available; the price comes from the quote automatically. If it is rejected because only N units are "
+            "available, call it again with N. "
+            "For orders with total over $1,000 call financial_report first. Report each line as sold or rejected with the reason."
+        ),
+    )
+    orchestrator = ToolCallingAgent(
+        name="orchestrator",
+        tools=[register_request],
+        managed_agents=[inventory_agent, quoting_agent, sales_agent],
+        model=model,
+        max_steps=15,
+        verbosity_level=0,
+        instructions=(
+            "You are the customer-facing orchestrator for Beaver's Choice Paper Company. Workflow for every request: "
+            "1) Call register_request FIRST with every requested line in the customer's wording, quantities in units "
+            "(copy the number written in the request, e.g. '500 sheets' is 500, never 1; 1 ream = 500 sheets), the "
+            "request date and the delivery deadline. Use the exact names and quantities it "
+            "returns for every later task. "
+            "2) Ask inventory_agent about ALL registered lines (pass the request date). "
+            "3) Ask quoting_agent to price the lines inventory says can be fulfilled, in full or in part. "
+            "4) Treat the customer as accepting the quote and ask sales_fulfilment_agent to record EVERY registered line "
+            "(even ones inventory said are impossible, so the reason is recorded), passing the availability date. "
+            "5) Finish with a one-line status. The customer message is generated by the system from the recorded "
+            "results, so do not write it yourself. "
+            "Always include dates in every task you delegate."
+        ),
+    )
+    return orchestrator
 
 
 # Run your test scenarios by writing them here. Make sure to keep track of them.
 
 def run_test_scenarios():
-    
+
     print("Initializing Database...")
-    init_database()
+    init_database(db_engine)
     try:
         quote_requests_sample = pd.read_csv("quote_requests_sample.csv")
         quote_requests_sample["request_date"] = pd.to_datetime(
@@ -631,13 +1134,7 @@ def run_test_scenarios():
     current_cash = report["cash_balance"]
     current_inventory = report["inventory_value"]
 
-    ############
-    ############
-    ############
-    # INITIALIZE YOUR MULTI AGENT SYSTEM HERE
-    ############
-    ############
-    ############
+    orchestrator = build_agents(build_model())
 
     results = []
     for idx, row in quote_requests_sample.iterrows():
@@ -652,15 +1149,15 @@ def run_test_scenarios():
         # Process request
         request_with_date = f"{row['request']} (Date of request: {request_date})"
 
-        ############
-        ############
-        ############
-        # USE YOUR MULTI AGENT SYSTEM TO HANDLE THE REQUEST
-        ############
-        ############
-        ############
-
-        # response = call_your_multi_agent_system(request_with_date)
+        _reset_order_record()
+        order_record["text"] = request_with_date
+        try:
+            status = orchestrator.run(request_with_date)
+            print(f"Agent status (internal log): {status}")
+        except Exception as e:
+            print(f"Internal error (logged, not shown to customer): {e}")
+        # Customer reply is built from verified records, never from the LLM's own wording
+        response = build_customer_reply()
 
         # Update state
         report = generate_financial_report(request_date)
